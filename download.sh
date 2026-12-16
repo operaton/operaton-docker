@@ -14,12 +14,18 @@ fi
 
 # ponytail: plain HTTP downloads instead of "mvn dependency:*". Resolving the Maven plugin
 # needs hundreds of requests and the parallel CI builds hit Maven Central's rate limit (429).
+# Google's Maven Central mirror comes first: repo1 rate limits the shared GitHub runner IPs for minutes.
+# repo1 is the fallback for artifacts that have not reached the mirror yet, right after a release.
+MAVEN_MIRROR="https://maven-central.storage-download.googleapis.com/maven2"
 MAVEN_CENTRAL="https://repo1.maven.org/maven2"
 download_from_central() { # groupId artifactId version [extension]
     file="$2-$3.${4:-jar}"
+    path="$(echo "$1" | tr . /)/$2/$3/${file}"
     # Retry any failure (rate limit, 5xx, DNS, connection reset), not only the HTTP errors wget retries itself
     for attempt in 1 2 3 4 5; do
-        wget -nv -O "/tmp/${file}" "${MAVEN_CENTRAL}/$(echo "$1" | tr . /)/$2/$3/${file}" && return 0
+        for repo in "${MAVEN_MIRROR}" "${MAVEN_CENTRAL}"; do
+            wget -nv -O "/tmp/${file}" "${repo}/${path}" && return 0
+        done
         sleep $((attempt * 15))
     done
     return 1
@@ -60,12 +66,13 @@ fi
 # The static files are served by Spring Boot below /swaggerui when operaton.sh is started with --swaggerui.
 install_swaggerui() {
     SWAGGERUI_DIR=/operaton/internal/swaggerui/swaggerui
-    OPENAPI_ARTIFACT_URL="${MAVEN_CENTRAL}/org/operaton/bpm/operaton-engine-rest-openapi"
+    OPENAPI_ARTIFACT_PATH="org/operaton/bpm/operaton-engine-rest-openapi"
 
     # SNAPSHOT versions are not published to Maven Central, fall back to the latest published version
     OPENAPI_VERSION="${ARTIFACT_VERSION}"
-    if ! wget -q --spider "${OPENAPI_ARTIFACT_URL}/${OPENAPI_VERSION}/operaton-engine-rest-openapi-${OPENAPI_VERSION}.jar"; then
-        OPENAPI_VERSION=$(wget -q -O - "${OPENAPI_ARTIFACT_URL}/maven-metadata.xml" | xmlstarlet sel -t -v //latest)
+    OPENAPI_JAR_PATH="${OPENAPI_ARTIFACT_PATH}/${OPENAPI_VERSION}/operaton-engine-rest-openapi-${OPENAPI_VERSION}.jar"
+    if ! wget -q --spider "${MAVEN_MIRROR}/${OPENAPI_JAR_PATH}" && ! wget -q --spider "${MAVEN_CENTRAL}/${OPENAPI_JAR_PATH}"; then
+        OPENAPI_VERSION=$(wget -q -O - "${MAVEN_MIRROR}/${OPENAPI_ARTIFACT_PATH}/maven-metadata.xml" | xmlstarlet sel -t -v //latest)
         echo "OpenAPI specification for ${ARTIFACT_VERSION} not available, using ${OPENAPI_VERSION}"
     fi
 
