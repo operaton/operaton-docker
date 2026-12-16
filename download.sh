@@ -12,7 +12,21 @@ if [ -z "$DISTRO" ]; then
   exit 1
 fi
 
-export MAVEN_ARGS="-B -ntp --show-version"
+# Local Maven repository with the artifacts of the image, prepared by resolve-dependencies.sh in CI
+MAVEN_REPO=/tmp/m2-repository
+if ! grep -qx "RESOLVED_FOR=\"${VERSION} ${SNAPSHOT}\"" "${MAVEN_REPO}/versions.env" 2>/dev/null; then
+    MAVEN_REPO="${MAVEN_REPO}" /tmp/resolve-dependencies.sh "${VERSION}"
+fi
+. "${MAVEN_REPO}/versions.env"
+
+# Copies an artifact from the local Maven repository to /tmp, resolving it if it is missing there
+copy_artifact() { # groupId artifactId version
+    jar="${MAVEN_REPO}/$(echo "$1" | tr . /)/$2/$3/$2-$3.jar"
+    if [ ! -f "${jar}" ]; then
+        mvn -B -ntp -Dmaven.repo.local="${MAVEN_REPO}" dependency:get -Dtransitive=false -Dartifact="$1:$2:$3"
+    fi
+    cp "${jar}" /tmp/
+}
 
 # "run" is the legacy name of the "operaton" distribution
 if [ "$DISTRO" = "run" ]; then
@@ -35,38 +49,14 @@ ARTIFACT_BASE_URL="https://github.com/operaton/operaton/releases/download/v${VER
 if [ "${SNAPSHOT}" = "true" ]; then
     ARTIFACT_VERSION="${VERSION}-SNAPSHOT"
     ARTIFACT_BASE_URL="https://github.com/operaton/operaton/releases/download/${ARTIFACT_VERSION}/"
-
-    # get the database settings file from the main repo since snapshots are not published
-    wget -q https://raw.githubusercontent.com/operaton/operaton/refs/heads/main/database/pom.xml -O dbpom.xml
-    db_settings_pom_file=dbpom.xml
-else
-   # extract the database settings file from the main artifact
-    mvn dependency:get -U -B --global-settings /tmp/settings.xml \
-        -DgroupId="org.operaton.bpm" -DartifactId="operaton-database-settings" \
-        -Dversion="${ARTIFACT_VERSION}" -Dpackaging="pom" -Dtransitive=false
-
-    db_settings_pom_file=$(find /m2-repository -name "operaton-database-settings-${ARTIFACT_VERSION}.pom" -print | head -n 1)
 fi
 
 # Swagger UI is not part of the operaton distribution, so the image provides it.
 # The static files are served by Spring Boot below /swaggerui when operaton.sh is started with --swaggerui.
 install_swaggerui() {
     SWAGGERUI_DIR=/operaton/internal/swaggerui/swaggerui
-    OPENAPI_ARTIFACT_URL="https://repo1.maven.org/maven2/org/operaton/bpm/operaton-engine-rest-openapi"
-
-    # SNAPSHOT versions are not published to Maven Central, fall back to the latest published version
-    OPENAPI_VERSION="${ARTIFACT_VERSION}"
-    if ! wget -q --spider "${OPENAPI_ARTIFACT_URL}/${OPENAPI_VERSION}/operaton-engine-rest-openapi-${OPENAPI_VERSION}.jar"; then
-        OPENAPI_VERSION=$(wget -q -O - "${OPENAPI_ARTIFACT_URL}/maven-metadata.xml" | xmlstarlet sel -t -v //latest)
-        echo "OpenAPI specification for ${ARTIFACT_VERSION} not available, using ${OPENAPI_VERSION}"
-    fi
-
-    mvn dependency:copy -B \
-        -Dartifact="org.webjars:swagger-ui:${SWAGGER_UI_VERSION}:jar" \
-        -DoutputDirectory=/tmp/
-    mvn dependency:copy -B \
-        -Dartifact="org.operaton.bpm:operaton-engine-rest-openapi:${OPENAPI_VERSION}:jar" \
-        -DoutputDirectory=/tmp/
+    copy_artifact org.webjars swagger-ui "${SWAGGER_UI_VERSION}"
+    copy_artifact org.operaton.bpm operaton-engine-rest-openapi "${OPENAPI_VERSION}"
 
     mkdir -p /tmp/swagger-ui "${SWAGGERUI_DIR}"
     unzip -q /tmp/swagger-ui-"${SWAGGER_UI_VERSION}".jar -d /tmp/swagger-ui
@@ -104,19 +94,8 @@ esac
 cp /tmp/operaton-"${GROUP}".sh /operaton/operaton.sh
 
 # download and register database drivers
-if [ -z "$MYSQL_VERSION" ]; then
-    MYSQL_VERSION=$(xmlstarlet sel -t -v //_:version.mysql "$db_settings_pom_file")
-fi
-if [ -z "$POSTGRESQL_VERSION" ]; then
-    POSTGRESQL_VERSION=$(xmlstarlet sel -t -v //_:version.postgresql "$db_settings_pom_file")
-fi
-
-mvn dependency:copy -B \
-    -Dartifact="com.mysql:mysql-connector-j:${MYSQL_VERSION}:jar" \
-    -DoutputDirectory=/tmp/
-mvn dependency:copy -B \
-    -Dartifact="org.postgresql:postgresql:${POSTGRESQL_VERSION}:jar" \
-    -DoutputDirectory=/tmp/
+copy_artifact com.mysql mysql-connector-j "${MYSQL_VERSION}"
+copy_artifact org.postgresql postgresql "${POSTGRESQL_VERSION}"
 
 case ${DISTRO} in
     wildfly*)
@@ -163,9 +142,7 @@ EOF
 esac
 
 # download Prometheus JMX Exporter. 
-mvn dependency:copy -B \
-    -Dartifact="io.prometheus.jmx:jmx_prometheus_javaagent:${JMX_PROMETHEUS_VERSION}:jar" \
-    -DoutputDirectory=/tmp/
+copy_artifact io.prometheus.jmx jmx_prometheus_javaagent "${JMX_PROMETHEUS_VERSION}"
 
 mkdir -p /operaton/javaagent
 cp /tmp/jmx_prometheus_javaagent-"${JMX_PROMETHEUS_VERSION}".jar /operaton/javaagent/jmx_prometheus_javaagent.jar

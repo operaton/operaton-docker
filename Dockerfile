@@ -16,10 +16,11 @@ RUN apk add -q --no-cache \
         jq \
         maven \
         tar \
-        wget \
-        xmlstarlet
+        wget
 
-COPY settings.xml download.sh operaton-operaton.sh operaton-tomcat.sh operaton-wildfly.sh  /tmp/
+COPY download.sh resolve-dependencies.sh operaton-operaton.sh operaton-tomcat.sh operaton-wildfly.sh  /tmp/
+# The local Maven repository that CI prepares with resolve-dependencies.sh. The wildcard makes it optional.
+COPY m2-repositor[y] /tmp/m2-repository/
 
 RUN /tmp/download.sh ${VERSION} ${DISTRO}
 COPY operaton-lib.sh /operaton/
