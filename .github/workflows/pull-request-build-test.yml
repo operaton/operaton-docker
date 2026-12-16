@@ -4,8 +4,43 @@ on:
     branches:
       - main
 jobs:
+  # Fills the local Maven repository once, so the parallel builds do not hit Maven Central's rate limit
+  resolve-dependencies:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Determine snapshot version
+        id: version
+        # Use the newest snapshot pre-release, since old snapshot releases are removed
+        run: |
+          VERSION=$(gh release list -R operaton/operaton --exclude-drafts --json tagName,isPrerelease \
+            --jq '[.[] | select(.isPrerelease and (.tagName | endswith("-SNAPSHOT")))][0].tagName | rtrimstr("-SNAPSHOT")')
+          test -n "$VERSION"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Cache local Maven repository
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: m2-repository
+          key: m2-repository-${{ github.run_id }}
+          restore-keys: m2-repository-
+      - name: Resolve dependencies
+        run: ./resolve-dependencies.sh "${{ steps.version.outputs.version }}"
+        env:
+          SNAPSHOT: true
+      - name: Upload local Maven repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: m2-repository
+          path: m2-repository
+          retention-days: 1
   build-and-test:
     runs-on: ubuntu-latest
+    needs: resolve-dependencies
     strategy:
       fail-fast: false
       matrix:
@@ -17,12 +52,18 @@ jobs:
       PLATFORM: ${{ matrix.PLATFORM }}
       JAVA_VERSION: ${{ matrix.JAVA_VERSION }}
       SNAPSHOT: true
+      VERSION: ${{ needs.resolve-dependencies.outputs.version }}
       IMAGE_REPO_OPERATON: operaton/operaton
       IMAGE_REPO_TOMCAT: operaton/tomcat
       IMAGE_REPO_WILDFLY: operaton/wildfly
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Download local Maven repository
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: m2-repository
+          path: m2-repository
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
         if: ${{ matrix.PLATFORM != 'amd64' }}
@@ -40,15 +81,6 @@ jobs:
                 core.exportVariable(key, process.env[key]);
               }
             });
-      - name: Determine snapshot version
-        # Use the newest snapshot pre-release, since old snapshot releases are removed
-        run: |
-          VERSION=$(gh release list -R operaton/operaton --exclude-drafts --json tagName,isPrerelease \
-            --jq '[.[] | select(.isPrerelease and (.tagName | endswith("-SNAPSHOT")))][0].tagName | rtrimstr("-SNAPSHOT")')
-          test -n "$VERSION"
-          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
-        env:
-          GH_TOKEN: ${{ github.token }}
       - name: Build
         run: ./pipeline.sh
       - name: Test
