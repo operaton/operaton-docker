@@ -14,12 +14,12 @@ RUN apk add -q --no-cache \
         bash \
         ca-certificates \
         jq \
-        maven \
+        openjdk17-jre-headless \
         tar \
         wget \
         xmlstarlet
 
-COPY settings.xml download.sh operaton-operaton.sh operaton-tomcat.sh operaton-wildfly.sh  /tmp/
+COPY download.sh operaton-operaton.sh operaton-tomcat.sh operaton-wildfly.sh  /tmp/
 
 RUN /tmp/download.sh ${VERSION} ${DISTRO}
 COPY operaton-lib.sh /operaton/

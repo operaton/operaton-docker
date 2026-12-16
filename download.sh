@@ -12,7 +12,14 @@ if [ -z "$DISTRO" ]; then
   exit 1
 fi
 
-export MAVEN_ARGS="-B -ntp --show-version"
+# ponytail: plain HTTP downloads instead of "mvn dependency:*". Resolving the Maven plugin
+# needs hundreds of requests and the parallel CI builds hit Maven Central's rate limit (429).
+MAVEN_CENTRAL="https://repo1.maven.org/maven2"
+download_from_central() { # groupId artifactId version [extension]
+    file="$2-$3.${4:-jar}"
+    wget -nv --tries=5 --waitretry=30 --retry-on-http-error=429,500,502,503,504 \
+        -O "/tmp/${file}" "${MAVEN_CENTRAL}/$(echo "$1" | tr . /)/$2/$3/${file}"
+}
 
 # "run" is the legacy name of the "operaton" distribution
 if [ "$DISTRO" = "run" ]; then
@@ -41,18 +48,15 @@ if [ "${SNAPSHOT}" = "true" ]; then
     db_settings_pom_file=dbpom.xml
 else
    # extract the database settings file from the main artifact
-    mvn dependency:get -U -B --global-settings /tmp/settings.xml \
-        -DgroupId="org.operaton.bpm" -DartifactId="operaton-database-settings" \
-        -Dversion="${ARTIFACT_VERSION}" -Dpackaging="pom" -Dtransitive=false
-
-    db_settings_pom_file=$(find /m2-repository -name "operaton-database-settings-${ARTIFACT_VERSION}.pom" -print | head -n 1)
+    download_from_central org.operaton.bpm operaton-database-settings "${ARTIFACT_VERSION}" pom
+    db_settings_pom_file=/tmp/operaton-database-settings-${ARTIFACT_VERSION}.pom
 fi
 
 # Swagger UI is not part of the operaton distribution, so the image provides it.
 # The static files are served by Spring Boot below /swaggerui when operaton.sh is started with --swaggerui.
 install_swaggerui() {
     SWAGGERUI_DIR=/operaton/internal/swaggerui/swaggerui
-    OPENAPI_ARTIFACT_URL="https://repo1.maven.org/maven2/org/operaton/bpm/operaton-engine-rest-openapi"
+    OPENAPI_ARTIFACT_URL="${MAVEN_CENTRAL}/org/operaton/bpm/operaton-engine-rest-openapi"
 
     # SNAPSHOT versions are not published to Maven Central, fall back to the latest published version
     OPENAPI_VERSION="${ARTIFACT_VERSION}"
@@ -61,12 +65,8 @@ install_swaggerui() {
         echo "OpenAPI specification for ${ARTIFACT_VERSION} not available, using ${OPENAPI_VERSION}"
     fi
 
-    mvn dependency:copy -B \
-        -Dartifact="org.webjars:swagger-ui:${SWAGGER_UI_VERSION}:jar" \
-        -DoutputDirectory=/tmp/
-    mvn dependency:copy -B \
-        -Dartifact="org.operaton.bpm:operaton-engine-rest-openapi:${OPENAPI_VERSION}:jar" \
-        -DoutputDirectory=/tmp/
+    download_from_central org.webjars swagger-ui "${SWAGGER_UI_VERSION}"
+    download_from_central org.operaton.bpm operaton-engine-rest-openapi "${OPENAPI_VERSION}"
 
     mkdir -p /tmp/swagger-ui "${SWAGGERUI_DIR}"
     unzip -q /tmp/swagger-ui-"${SWAGGER_UI_VERSION}".jar -d /tmp/swagger-ui
@@ -111,12 +111,8 @@ if [ -z "$POSTGRESQL_VERSION" ]; then
     POSTGRESQL_VERSION=$(xmlstarlet sel -t -v //_:version.postgresql "$db_settings_pom_file")
 fi
 
-mvn dependency:copy -B \
-    -Dartifact="com.mysql:mysql-connector-j:${MYSQL_VERSION}:jar" \
-    -DoutputDirectory=/tmp/
-mvn dependency:copy -B \
-    -Dartifact="org.postgresql:postgresql:${POSTGRESQL_VERSION}:jar" \
-    -DoutputDirectory=/tmp/
+download_from_central com.mysql mysql-connector-j "${MYSQL_VERSION}"
+download_from_central org.postgresql postgresql "${POSTGRESQL_VERSION}"
 
 case ${DISTRO} in
     wildfly*)
@@ -163,9 +159,7 @@ EOF
 esac
 
 # download Prometheus JMX Exporter. 
-mvn dependency:copy -B \
-    -Dartifact="io.prometheus.jmx:jmx_prometheus_javaagent:${JMX_PROMETHEUS_VERSION}:jar" \
-    -DoutputDirectory=/tmp/
+download_from_central io.prometheus.jmx jmx_prometheus_javaagent "${JMX_PROMETHEUS_VERSION}"
 
 mkdir -p /operaton/javaagent
 cp /tmp/jmx_prometheus_javaagent-"${JMX_PROMETHEUS_VERSION}".jar /operaton/javaagent/jmx_prometheus_javaagent.jar
