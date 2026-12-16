@@ -17,8 +17,12 @@ fi
 MAVEN_CENTRAL="https://repo1.maven.org/maven2"
 download_from_central() { # groupId artifactId version [extension]
     file="$2-$3.${4:-jar}"
-    wget -nv --tries=5 --waitretry=30 --retry-on-http-error=429,500,502,503,504 \
-        -O "/tmp/${file}" "${MAVEN_CENTRAL}/$(echo "$1" | tr . /)/$2/$3/${file}"
+    # Retry any failure (rate limit, 5xx, DNS, connection reset), not only the HTTP errors wget retries itself
+    for attempt in 1 2 3 4 5; do
+        wget -nv -O "/tmp/${file}" "${MAVEN_CENTRAL}/$(echo "$1" | tr . /)/$2/$3/${file}" && return 0
+        sleep $((attempt * 15))
+    done
+    return 1
 }
 
 # "run" is the legacy name of the "operaton" distribution
